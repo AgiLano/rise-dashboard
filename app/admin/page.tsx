@@ -3,7 +3,27 @@
 import Navbar from "@/components/Navbar";
 import { useEffect, useState, useRef } from "react";
 import jsPDF from "jspdf";
-import { Eye, EyeOff } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  Bell,
+  Bookmark,
+  Briefcase,
+  CalendarDays,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  FileDown,
+  Pencil,
+  Receipt,
+  Save,
+  ScrollText,
+  Send,
+  Settings,
+  Users,
+  Wallet,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 import toast from "react-hot-toast";
@@ -130,6 +150,13 @@ export default function AdminPage() {
   const [expenseCategory, setExpenseCategory] = useState("");
   const [expenseAmount, setExpenseAmount] = useState("");
   const [expenseNote, setExpenseNote] = useState("");
+  const [expenseType, setExpenseType] = useState<"SHARED" | "PERSONAL">(
+    "SHARED",
+  );
+  const [expenseRecipient, setExpenseRecipient] = useState("Gii");
+  const [editingExpenseId, setEditingExpenseId] = useState<
+    number | string | null
+  >(null);
 
   const [originalMemberPrice, setOriginalMemberPrice] = useState("");
 
@@ -1324,40 +1351,41 @@ ${watchlistNotes || "-"}
 
     doc.setFontSize(11);
     doc.text(`Total Income : ${formatRupiah(totalIncome)}`, 20, 75);
-    doc.text(`Total Expense : ${formatRupiah(totalExpense)}`, 20, 83);
-    doc.text(`Dana Bersih : ${formatRupiah(netProfit)}`, 20, 91);
+    doc.text(`Pengeluaran bersama : ${formatRupiah(sharedExpense)}`, 20, 83);
+    doc.text(`Pengambilan pribadi : ${formatRupiah(personalExpense)}`, 20, 91);
+    doc.text(`Dana Bersih : ${formatRupiah(netProfit)}`, 20, 99);
 
-    doc.text("PEMBAGIAN DANA", 20, 110);
+    doc.text("SALDO ALOKASI SAAT INI", 20, 115);
 
     const payouts = [
       {
         name: "Kas",
         percent: 5,
-        amount: kasAmount,
+        amount: kasBalance,
       },
       {
         name: "Mas Ioo",
         percent: 33,
-        amount: masIoo,
+        amount: masIooBalance,
       },
       {
         name: "Mas Gii",
         percent: 26,
-        amount: masGii,
+        amount: masGiiBalance,
       },
       {
         name: "Mas Nero",
         percent: 26,
-        amount: masNero,
+        amount: masNeroBalance,
       },
       {
         name: "Mas Aksa",
         percent: 10,
-        amount: masAksa,
+        amount: masAksaBalance,
       },
     ];
 
-    let y = 120;
+    let y = 125;
 
     payouts.forEach((payout) => {
       doc.text(`${payout.name} (${payout.percent}%)`, 20, y);
@@ -1396,24 +1424,103 @@ ${watchlistNotes || "-"}
       toast.error("Lengkapi semua data terlebih dahulu!");
       return;
     }
-
-    const { error } = await supabase.from("finance_transactions").insert([
-      {
-        transaction_date: expenseDate,
-        transaction_type: "EXPENSE",
-        member_name: null,
-        description: expenseName,
-        category: expenseCategory,
-        amount: Number(expenseAmount),
-      },
-    ]);
-
-    if (error) {
-      toast.error(error.message);
+    const amount = Number(expenseAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error("Nominal harus lebih besar dari nol.");
       return;
     }
+    if (expenseType === "PERSONAL" && !expenseRecipient) {
+      toast.error("Pilih admin penerima pengeluaran pribadi.");
+      return;
+    }
+    const editingExpense =
+      editingExpenseId == null
+        ? null
+        : financeTransactions.find(
+            (transaction) =>
+              String(transaction.id) === String(editingExpenseId),
+          );
+    if (expenseType === "PERSONAL") {
+      const availableByRecipient: Record<string, number> = {
+        Ioo: masIooBalance,
+        Gii: masGiiBalance,
+        Nero: masNeroBalance,
+        Aksa: masAksaBalance,
+      };
+      const previousMeta = editingExpense
+        ? getExpenseMeta(editingExpense)
+        : null;
+      const previousAmount =
+        previousMeta?.expenseType === "PERSONAL" &&
+        previousMeta.recipient?.toLowerCase() === expenseRecipient.toLowerCase()
+          ? Number(editingExpense?.amount || 0)
+          : 0;
+      if (
+        amount >
+        (availableByRecipient[expenseRecipient] ?? 0) + previousAmount
+      ) {
+        toast.error(`Saldo alokasi ${expenseRecipient} tidak mencukupi.`);
+        return;
+      }
+    }
 
-    toast.success("Pengeluaran berhasil disimpan!");
+    // Skema finance_transactions yang terlihat di sumber tidak memiliki kolom
+    // type/recipient/note khusus. Simpan metadata versi-tertag di description,
+    // yang merupakan kolom lama yang sudah digunakan, agar transaksi lama tetap valid.
+    const meta = encodeURIComponent(
+      JSON.stringify({
+        version: 1,
+        expenseType,
+        recipient: expenseType === "PERSONAL" ? expenseRecipient : null,
+        note: expenseNote,
+      }),
+    );
+    const storedDescription = `${expenseName}\n[[RISE_EXPENSE_META:${meta}]]`;
+
+    const transactionPayload = {
+      transaction_date: expenseDate,
+      transaction_type: "EXPENSE",
+      member_name: expenseType === "PERSONAL" ? expenseRecipient : null,
+      description: storedDescription,
+      category: expenseCategory,
+      amount,
+    };
+    if (editingExpenseId == null) {
+      const { error } = await supabase
+        .from("finance_transactions")
+        .insert([transactionPayload]);
+      if (error) {
+        console.error("Gagal menyimpan pengeluaran:", error);
+        toast.error(`Gagal menyimpan: ${error.message}`);
+        return;
+      }
+    } else {
+      const { data, error } = await supabase
+        .from("finance_transactions")
+        .update(transactionPayload)
+        .eq("id", editingExpenseId)
+        .select("id")
+        .maybeSingle();
+      if (error) {
+        console.error("Gagal memperbarui pengeluaran:", error);
+        toast.error(`Gagal memperbarui: ${error.message}`);
+        return;
+      }
+      if (!data) {
+        toast.error(
+          "Transaksi tidak berubah. Periksa izin UPDATE pada finance_transactions atau muat ulang halaman.",
+        );
+        return;
+      }
+    }
+
+    toast.success(
+      editingExpenseId != null
+        ? "Transaksi berhasil diperbarui."
+        : expenseType === "PERSONAL"
+          ? "Pengambilan pribadi berhasil disimpan."
+          : "Pengeluaran bersama berhasil disimpan.",
+    );
 
     await getMembers();
 
@@ -1422,6 +1529,68 @@ ${watchlistNotes || "-"}
     setExpenseCategory("");
     setExpenseAmount("");
     setExpenseNote("");
+    setExpenseType("SHARED");
+    setExpenseRecipient("Gii");
+    setEditingExpenseId(null);
+  }
+
+  function startEditExpense(transaction: any) {
+    const meta = getExpenseMeta(transaction);
+    setEditingExpenseId(transaction.id);
+    setExpenseDate(transaction.transaction_date || "");
+    setExpenseName(
+      String(transaction.description || "").split("\n[[RISE_EXPENSE_META:")[0],
+    );
+    setExpenseCategory(transaction.category || "");
+    setExpenseAmount(String(transaction.amount ?? ""));
+    setExpenseNote(meta.note);
+    setExpenseType(meta.expenseType);
+    setExpenseRecipient(meta.recipient || "Gii");
+    document
+      .getElementById("finance-expense-form")
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  async function deleteFinanceExpense(transaction: any) {
+    if (transaction.category === "PAYOUT") {
+      toast.error("Transaksi payout dikelola melalui riwayat pembagian dana.");
+      return;
+    }
+    if (
+      !confirm(
+        `Hapus transaksi “${String(transaction.description || "").split("\n[[RISE_EXPENSE_META:")[0]}” sebesar ${formatRupiah(Number(transaction.amount || 0))}?`,
+      )
+    )
+      return;
+    const { data, error } = await supabase
+      .from("finance_transactions")
+      .delete()
+      .eq("id", transaction.id)
+      .select("id")
+      .maybeSingle();
+    if (error) {
+      console.error("Gagal menghapus pengeluaran:", error);
+      toast.error(error.message);
+      return;
+    }
+    if (!data) {
+      toast.error(
+        "Transaksi tidak terhapus. Periksa izin DELETE pada finance_transactions atau muat ulang halaman.",
+      );
+      return;
+    }
+    if (String(editingExpenseId) === String(transaction.id)) {
+      setEditingExpenseId(null);
+      setExpenseDate("");
+      setExpenseName("");
+      setExpenseCategory("");
+      setExpenseAmount("");
+      setExpenseNote("");
+      setExpenseType("SHARED");
+      setExpenseRecipient("Gii");
+    }
+    toast.success("Transaksi berhasil dihapus.");
+    await getMembers();
   }
   async function processPayout() {
     if (distributableFund <= 0) {
@@ -1453,27 +1622,27 @@ ${watchlistNotes || "-"}
       {
         recipient: "Kas",
         percentage: 5,
-        amount: Math.round(kasAmount),
+        amount: Math.round(kasBalance),
       },
       {
         recipient: "Mas Ioo",
         percentage: 33,
-        amount: Math.round(masIoo),
+        amount: Math.round(masIooBalance),
       },
       {
         recipient: "Mas Gii",
         percentage: 26,
-        amount: Math.round(masGii),
+        amount: Math.round(masGiiBalance),
       },
       {
         recipient: "Mas Nero",
         percentage: 26,
-        amount: Math.round(masNero),
+        amount: Math.round(masNeroBalance),
       },
       {
         recipient: "Mas Aksa",
         percentage: 10,
-        amount: Math.round(masAksa),
+        amount: Math.round(masAksaBalance),
       },
     ];
 
@@ -1972,19 +2141,107 @@ GRATIS
     return cocokSearch;
   });
 
+  function getExpenseMeta(transaction: any): {
+    expenseType: "SHARED" | "PERSONAL";
+    recipient: string | null;
+    note: string;
+  } {
+    const marker = "\n[[RISE_EXPENSE_META:";
+    const description = String(transaction?.description || "");
+    const markerIndex = description.lastIndexOf(marker);
+    if (markerIndex < 0)
+      return { expenseType: "SHARED", recipient: null, note: "" };
+    try {
+      const encoded = description
+        .slice(markerIndex + marker.length)
+        .replace(/\]\]$/, "");
+      const meta = JSON.parse(decodeURIComponent(encoded));
+      if (meta?.version === 1 && meta.expenseType === "PERSONAL") {
+        return {
+          expenseType: "PERSONAL",
+          recipient: String(meta.recipient || transaction.member_name || ""),
+          note: String(meta.note || ""),
+        };
+      }
+      return {
+        expenseType: "SHARED",
+        recipient: null,
+        note: String(meta.note || ""),
+      };
+    } catch {
+      // Metadata rusak tidak boleh membuat transaksi dianggap pribadi dan lolos dari kas bersama.
+      return { expenseType: "SHARED", recipient: null, note: "" };
+    }
+  }
+
+  const isPersonalExpense = (t: any) =>
+    t.transaction_type === "EXPENSE" &&
+    getExpenseMeta(t).expenseType === "PERSONAL";
   const totalIncome = financeTransactions
     .filter((t) => t.transaction_type === "INCOME")
     .reduce((total, t) => total + Number(t.amount || 0), 0);
 
-  const totalExpense = financeTransactions
+  const sharedExpense = financeTransactions
     .filter((t) => t.transaction_type === "EXPENSE")
+    .filter((t) => !isPersonalExpense(t) && t.category !== "PAYOUT")
     .reduce((total, t) => total + Number(t.amount || 0), 0);
+
+  const personalExpense = financeTransactions
+    .filter(isPersonalExpense)
+    .reduce((total, t) => total + Number(t.amount || 0), 0);
+
+  const payoutExpense = financeTransactions
+    .filter((t) => t.transaction_type === "EXPENSE" && t.category === "PAYOUT")
+    .reduce((total, t) => total + Number(t.amount || 0), 0);
+  const totalExpense = sharedExpense + personalExpense + payoutExpense;
 
   // DANA BERSIH
   const netProfit = totalIncome - totalExpense;
 
-  // DASAR PEMBAGIAN
-  const distributableFund = Math.max(netProfit, 0);
+  // Setiap alokasi dikurangi payout sebelumnya dan pengambilan pribadi milik admin itu saja.
+  const allocatedBeforeWithdrawals = Math.max(totalIncome - sharedExpense, 0);
+  const paidTo = (recipient: string) =>
+    financePayouts
+      .filter(
+        (p: any) =>
+          String(p.recipient || "").toLowerCase() === recipient.toLowerCase(),
+      )
+      .reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
+  const drawnBy = (recipient: string) =>
+    financeTransactions
+      .filter(isPersonalExpense)
+      .filter(
+        (t: any) =>
+          getExpenseMeta(t).recipient?.toLowerCase() ===
+          recipient.toLowerCase(),
+      )
+      .reduce((sum: number, t: any) => sum + Number(t.amount || 0), 0);
+  const kasBalance = Math.max(
+    allocatedBeforeWithdrawals * 0.05 - paidTo("Kas"),
+    0,
+  );
+  const masIooBalance = Math.max(
+    allocatedBeforeWithdrawals * 0.33 - paidTo("Mas Ioo") - drawnBy("Ioo"),
+    0,
+  );
+  const masGiiBalance = Math.max(
+    allocatedBeforeWithdrawals * 0.26 - paidTo("Mas Gii") - drawnBy("Gii"),
+    0,
+  );
+  const masNeroBalance = Math.max(
+    allocatedBeforeWithdrawals * 0.26 - paidTo("Mas Nero") - drawnBy("Nero"),
+    0,
+  );
+  const masAksaBalance = Math.max(
+    allocatedBeforeWithdrawals * 0.1 - paidTo("Mas Aksa") - drawnBy("Aksa"),
+    0,
+  );
+  const distributableFund =
+    kasBalance +
+    masIooBalance +
+    masGiiBalance +
+    masNeroBalance +
+    masAksaBalance;
 
   const currentPayoutPeriod = new Date().toISOString().slice(0, 7);
 
@@ -2021,15 +2278,11 @@ GRATIS
   );
 
   // PEMBAGIAN DANA
-  const kasAmount = distributableFund * 0.05;
-
-  const masIoo = distributableFund * 0.33;
-
-  const masGii = distributableFund * 0.26;
-
-  const masNero = distributableFund * 0.26;
-
-  const masAksa = distributableFund * 0.1;
+  const kasAmount = kasBalance;
+  const masIoo = masIooBalance;
+  const masGii = masGiiBalance;
+  const masNero = masNeroBalance;
+  const masAksa = masAksaBalance;
 
   const monthlyIncome = Array.from({ length: 12 }, (_, index) => {
     const income = financeTransactions
@@ -2174,7 +2427,10 @@ GRATIS
                 : "bg-zinc-900 text-zinc-400 border border-white/5"
             }`}
           >
-            📈 SIGNAL
+            <span className="inline-flex items-center justify-center gap-2">
+              <Activity className="h-4 w-4" strokeWidth={1.8} />
+              SIGNAL
+            </span>
           </button>
 
           <button
@@ -2185,7 +2441,10 @@ GRATIS
                 : "bg-zinc-900 text-zinc-400 border border-white/5"
             }`}
           >
-            👀 WATCHLIST
+            <span className="inline-flex items-center justify-center gap-2">
+              <Bookmark className="h-4 w-4" strokeWidth={1.8} />
+              WATCHLIST
+            </span>
           </button>
 
           <button
@@ -2196,7 +2455,10 @@ GRATIS
                 : "bg-zinc-900 text-zinc-400 border border-white/5"
             }`}
           >
-            👥 MEMBER
+            <span className="inline-flex items-center justify-center gap-2">
+              <Users className="h-4 w-4" strokeWidth={1.8} />
+              MEMBER
+            </span>
           </button>
 
           <button
@@ -2207,7 +2469,10 @@ GRATIS
                 : "bg-zinc-900 text-zinc-400 border border-white/5"
             }`}
           >
-            💰 KEUANGAN
+            <span className="inline-flex items-center justify-center gap-2">
+              <Wallet className="h-4 w-4" strokeWidth={1.8} />
+              KEUANGAN
+            </span>
           </button>
         </div>
 
@@ -2531,7 +2796,10 @@ GRATIS
         {mode === "WATCHLIST" && (
           <div className="bg-gradient-to-b from-zinc-900 to-black border border-white/5 rounded-3xl p-8">
             <h2 className="text-3xl font-black text-cyan-400 mb-6">
-              WATCHLIST
+              <span className="inline-flex items-center justify-center gap-2">
+                <Bookmark className="h-4 w-4" strokeWidth={1.8} />
+                WATCHLIST
+              </span>
             </h2>
 
             <input
@@ -2676,8 +2944,8 @@ placeholder:text-zinc-500
                   onChange={(e) => setMemberType(e.target.value)}
                   className="bg-black border border-white/10 rounded-xl px-4 py-3 text-white"
                 >
-                  <option value="VIP">👑 VIP</option>
-                  <option value="VVIP">💎 VVIP</option>
+                  <option value="VIP"> VIP</option>
+                  <option value="VVIP"> VVIP</option>
                 </select>
                 <select
                   value={memberPackage}
@@ -2742,14 +3010,27 @@ placeholder:text-zinc-500
       rounded-xl
     "
                   >
-                    {editingMemberId ? "✏️ UPDATE MEMBER" : "👥 SIMPAN MEMBER"}
+                    {editingMemberId ? (
+                      <span className="inline-flex items-center gap-2">
+                        <Pencil className="h-4 w-4" />
+                        UPDATE MEMBER
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-2">
+                        <Users className="h-4 w-4" />
+                        SIMPAN MEMBER
+                      </span>
+                    )}
                   </button>
                 </div>
               </div>
             </div>
             <div className="bg-gradient-to-b from-zinc-900 to-black border border-white/10 rounded-3xl p-6 mt-8 mb-6">
               <h2 className="text-2xl font-black text-amber-300 mb-5">
-                ⚙️ Pengaturan Keuangan
+                <span className="inline-flex items-center gap-2">
+                  <Settings className="h-5 w-5" />
+                  Pengaturan Keuangan
+                </span>
               </h2>
 
               <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-8">
@@ -2842,14 +3123,20 @@ py-4
 transition-all
 "
                 >
-                  💾 SIMPAN HARGA
+                  <span className="inline-flex items-center justify-center gap-2">
+                    <Save className="h-4 w-4" />
+                    SIMPAN HARGA
+                  </span>
                 </button>
               </div>
             </div>
 
             <div className="mt-8 mb-8 bg-gradient-to-b from-zinc-900 to-black border border-white/10 rounded-3xl p-6">
               <h2 className="text-2xl font-black text-emerald-400 mb-6">
-                📊 Grafik Pemasukan Bulanan
+                <span className="inline-flex items-center gap-2">
+                  <BarChart3 className="h-5 w-5" />
+                  Grafik Pemasukan Bulanan
+                </span>
               </h2>
 
               <div className="h-[320px]">
@@ -2880,7 +3167,10 @@ transition-all
 
             <div className="mt-8">
               <h3 className="text-2xl font-black text-cyan-400 mb-5">
-                💼 Pembagian Dana
+                <span className="inline-flex items-center gap-2">
+                  <Briefcase className="h-5 w-5" />
+                  Pembagian Dana
+                </span>
               </h3>
 
               <div className="space-y-4">
@@ -2922,7 +3212,10 @@ transition-all
             </div>
             <div className="mt-8">
               <h3 className="text-2xl font-black text-amber-300 mb-5">
-                📜 Riwayat Pembagian Dana
+                <span className="inline-flex items-center gap-2">
+                  <ScrollText className="h-5 w-5" />
+                  Riwayat Pembagian Dana
+                </span>
               </h3>
 
               {financePayouts.length === 0 ? (
@@ -2959,7 +3252,10 @@ transition-all
             <div className="mt-8 mb-8 bg-zinc-900 border border-amber-400/20 rounded-3xl p-6">
               <div className="flex items-center justify-between mb-5">
                 <h2 className="text-2xl font-black text-amber-300">
-                  ⚠️ Member Hampir Expired
+                  <span className="inline-flex items-center gap-2">
+                    <AlertTriangle className="h-5 w-5" />
+                    Member Hampir Expired
+                  </span>
                 </h2>
 
                 <button
@@ -2975,13 +3271,19 @@ transition-all
       transition-all
     "
                 >
-                  🔔 Kirim Reminder
+                  <span className="inline-flex items-center gap-2">
+                    <Bell className="h-4 w-4" />
+                    Kirim Reminder
+                  </span>
                 </button>
               </div>
 
               {expiringMembers.length === 0 ? (
                 <div className="text-emerald-400 font-semibold">
-                  ✅ Tidak ada member yang akan expired dalam 7 hari.
+                  <span className="inline-flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4" />
+                    Tidak ada member yang akan expired dalam 7 hari.
+                  </span>
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -3218,7 +3520,7 @@ transition-all
                             if (!member.is_active) {
                               return (
                                 <span className="px-3 py-1 rounded-full bg-zinc-700 text-white font-bold text-xs">
-                                  ⚫ NONAKTIF
+                                  NONAKTIF
                                 </span>
                               );
                             }
@@ -3226,7 +3528,7 @@ transition-all
                             if (daysLeft <= 0) {
                               return (
                                 <span className="px-3 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400 font-bold text-xs">
-                                  🔴 EXPIRED
+                                  EXPIRED
                                 </span>
                               );
                             }
@@ -3234,14 +3536,14 @@ transition-all
                             if (daysLeft <= 7) {
                               return (
                                 <span className="px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 font-bold text-xs">
-                                  🟡 WARNING
+                                  WARNING
                                 </span>
                               );
                             }
 
                             return (
                               <span className="px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-bold text-xs">
-                                🟢 ACTIVE
+                                ACTIVE
                               </span>
                             );
                           })()}
@@ -3400,7 +3702,10 @@ font-bold
         {mode === "FINANCE" && (
           <div className="w-full min-w-0 bg-gradient-to-b from-zinc-900 to-black border border-white/10 rounded-2xl md:rounded-3xl p-4 sm:p-5 md:p-8">
             <h2 className="text-2xl sm:text-3xl font-black text-emerald-400 mb-5 md:mb-6">
-              💰 KEUANGAN
+              <span className="inline-flex items-center justify-center gap-2">
+                <Wallet className="h-4 w-4" strokeWidth={1.8} />
+                KEUANGAN
+              </span>
             </h2>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4 mb-6 md:mb-8">
@@ -3436,7 +3741,54 @@ font-bold
               </div>
             </div>
 
-            <div className="grid md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
+              {[
+                ["Kas", kasBalance],
+                ["Ioo (33%)", masIooBalance],
+                ["Gii (26%)", masGiiBalance],
+                ["Nero (26%)", masNeroBalance],
+                ["Aksa (10%)", masAksaBalance],
+              ].map(([name, balance]) => (
+                <div
+                  key={String(name)}
+                  className="bg-black border border-white/10 rounded-xl p-4"
+                >
+                  <p className="text-zinc-400 text-sm">Saldo {name}</p>
+                  <p className="text-white font-bold mt-1">
+                    {formatRupiah(Number(balance))}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div
+              id="finance-expense-form"
+              className="grid md:grid-cols-2 gap-4"
+            >
+              <select
+                value={expenseType}
+                onChange={(e) =>
+                  setExpenseType(e.target.value as "SHARED" | "PERSONAL")
+                }
+                className="bg-black border border-white/10 rounded-xl px-4 py-3 text-white"
+              >
+                <option value="SHARED">Pengeluaran bersama</option>
+                <option value="PERSONAL">Pengambilan pribadi admin</option>
+              </select>
+              {expenseType === "PERSONAL" ? (
+                <select
+                  value={expenseRecipient}
+                  onChange={(e) => setExpenseRecipient(e.target.value)}
+                  className="bg-black border border-white/10 rounded-xl px-4 py-3 text-white"
+                >
+                  <option value="Ioo">Ioo (33%)</option>
+                  <option value="Gii">Gii (26%)</option>
+                  <option value="Nero">Nero (26%)</option>
+                  <option value="Aksa">Aksa (10%)</option>
+                </select>
+              ) : (
+                <div />
+              )}
               <input
                 type="date"
                 value={expenseDate}
@@ -3482,8 +3834,36 @@ font-bold
                 onClick={saveExpense}
                 className="flex-1 bg-emerald-500 hover:bg-emerald-400 text-black font-bold px-6 py-4 rounded-xl transition"
               >
-                💾 SIMPAN PENGELUARAN
+                {editingExpenseId != null ? (
+                  <span className="inline-flex items-center justify-center gap-2">
+                    <Save className="h-4 w-4" />
+                    SIMPAN PERUBAHAN
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center justify-center gap-2">
+                    <Save className="h-4 w-4" />
+                    SIMPAN PENGELUARAN
+                  </span>
+                )}
               </button>
+
+              {editingExpenseId != null && (
+                <button
+                  onClick={() => {
+                    setEditingExpenseId(null);
+                    setExpenseDate("");
+                    setExpenseName("");
+                    setExpenseCategory("");
+                    setExpenseAmount("");
+                    setExpenseNote("");
+                    setExpenseType("SHARED");
+                    setExpenseRecipient("Gii");
+                  }}
+                  className="bg-zinc-700 hover:bg-zinc-600 text-white font-bold px-6 py-4 rounded-xl transition"
+                >
+                  BATAL EDIT
+                </button>
+              )}
 
               <button
                 onClick={processPayout}
@@ -3494,9 +3874,17 @@ font-bold
                     : "bg-amber-400 hover:bg-amber-300"
                 }`}
               >
-                {alreadyPaidThisPeriod
-                  ? "✓ SUDAH DIBAGIKAN BULAN INI"
-                  : "💸 PROSES PEMBAGIAN DANA"}
+                {alreadyPaidThisPeriod ? (
+                  <span className="inline-flex items-center justify-center gap-2">
+                    <CheckCircle2 className="h-4 w-4" />
+                    SUDAH DIBAGIKAN BULAN INI
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center justify-center gap-2">
+                    <Wallet className="h-4 w-4" />
+                    PROSES PEMBAGIAN DANA
+                  </span>
+                )}
               </button>
             </div>
 
@@ -3504,12 +3892,18 @@ font-bold
               onClick={exportPayoutPDF}
               className="mt-3 w-full bg-cyan-500 hover:bg-cyan-400 text-black font-bold px-6 py-3 rounded-xl"
             >
-              📄 EXPORT SLIP PDF
+              <span className="inline-flex items-center justify-center gap-2">
+                <FileDown className="h-4 w-4" />
+                EXPORT SLIP PDF
+              </span>
             </button>
 
             <div className="mt-10">
               <h3 className="text-2xl font-black text-amber-300 mb-5">
-                📊 Status Pembagian Bulan Ini
+                <span className="inline-flex items-center gap-2">
+                  <CalendarDays className="h-5 w-5" />
+                  Status Pembagian Bulan Ini
+                </span>
               </h3>
 
               <div className="grid md:grid-cols-3 gap-4">
@@ -3549,9 +3943,14 @@ font-bold
                       alreadyPaidThisPeriod ? "text-cyan-400" : "text-zinc-300"
                     }`}
                   >
-                    {alreadyPaidThisPeriod
-                      ? `✓ SUDAH DIBAGIKAN (${payoutRecipientCount} PENERIMA)`
-                      : "BELUM DIBAGIKAN"}
+                    {alreadyPaidThisPeriod ? (
+                      <span className="inline-flex items-center gap-2">
+                        <CheckCircle2 className="h-4 w-4" />
+                        {`SUDAH DIBAGIKAN (${payoutRecipientCount} PENERIMA)`}
+                      </span>
+                    ) : (
+                      "BELUM DIBAGIKAN"
+                    )}
                   </h2>
                 </div>
               </div>
@@ -3559,7 +3958,10 @@ font-bold
 
             <div className="mt-10">
               <h3 className="text-2xl font-black text-amber-300 mb-5">
-                💸 Riwayat Pembagian Dana
+                <span className="inline-flex items-center gap-2">
+                  <ScrollText className="h-5 w-5" />
+                  Riwayat Pembagian Dana
+                </span>
               </h3>
 
               {financePayouts.length === 0 ? (
@@ -3589,7 +3991,7 @@ font-bold
                               </p>
 
                               <h4 className="text-xl font-black text-amber-300">
-                                📅 {formatPayoutPeriod(period)}
+                                {formatPayoutPeriod(period)}
                               </h4>
                             </div>
 
@@ -3640,7 +4042,7 @@ font-bold
 
                                     <td className="p-4">
                                       <span className="inline-flex px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                                        ✓ {payout.status}
+                                        {payout.status}
                                       </span>
                                     </td>
                                   </tr>
@@ -3657,7 +4059,10 @@ font-bold
 
             <div className="mt-10">
               <h3 className="text-2xl font-black text-amber-300 mb-5">
-                📒 Riwayat Transaksi
+                <span className="inline-flex items-center gap-2">
+                  <Receipt className="h-5 w-5" />
+                  Riwayat Transaksi
+                </span>
               </h3>
 
               <div className="overflow-x-auto rounded-2xl border border-white/10">
@@ -3669,6 +4074,7 @@ font-bold
                       <th className="p-3 text-left">Deskripsi</th>
                       <th className="p-3 text-left">Kategori</th>
                       <th className="p-3 text-left">Nominal</th>
+                      <th className="p-3 text-left">Aksi</th>
                     </tr>
                   </thead>
 
@@ -3691,12 +4097,54 @@ font-bold
                           </span>
                         </td>
 
-                        <td className="p-3">{trx.description}</td>
+                        <td className="p-3">
+                          {
+                            String(trx.description || "").split(
+                              "\n[[RISE_EXPENSE_META:",
+                            )[0]
+                          }
+                          {trx.transaction_type === "EXPENSE" &&
+                            trx.category !== "PAYOUT" && (
+                              <span
+                                className={`block text-xs mt-1 ${isPersonalExpense(trx) ? "text-amber-300" : "text-cyan-300"}`}
+                              >
+                                {isPersonalExpense(trx)
+                                  ? `Pribadi · ${getExpenseMeta(trx).recipient} · hanya saldo penerima`
+                                  : "Bersama · mengurangi alokasi semua pihak"}
+                              </span>
+                            )}
+                          {getExpenseMeta(trx).note && (
+                            <span className="block text-xs text-zinc-400 mt-1">
+                              Catatan: {getExpenseMeta(trx).note}
+                            </span>
+                          )}
+                        </td>
 
                         <td className="p-3">{trx.category}</td>
 
                         <td className="p-3 font-bold">
                           {formatRupiah(trx.amount)}
+                        </td>
+                        <td className="p-3">
+                          {trx.transaction_type === "EXPENSE" &&
+                          trx.category !== "PAYOUT" ? (
+                            <div className="flex gap-2">
+                              <button
+                                onClick={() => startEditExpense(trx)}
+                                className="rounded-lg bg-amber-500/10 border border-amber-500/20 px-3 py-2 text-sm font-bold text-amber-300 hover:bg-amber-500/20"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                onClick={() => deleteFinanceExpense(trx)}
+                                className="rounded-lg bg-rose-500/10 border border-rose-500/20 px-3 py-2 text-sm font-bold text-rose-300 hover:bg-rose-500/20"
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-zinc-600">—</span>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -3777,13 +4225,18 @@ shadow-lg
 shadow-amber-300/10
 "
             >
-              {loading
-                ? "MENYIMPAN..."
-                : mode === "WATCHLIST"
-                  ? "🚀 KIRIM WATCHLIST"
-                  : editingId
-                    ? "UPDATE SIGNAL"
-                    : "SIMPAN SIGNAL"}
+              {loading ? (
+                "MENYIMPAN..."
+              ) : mode === "WATCHLIST" ? (
+                <span className="inline-flex items-center justify-center gap-2">
+                  <Send className="h-4 w-4" />
+                  KIRIM WATCHLIST
+                </span>
+              ) : editingId ? (
+                "UPDATE SIGNAL"
+              ) : (
+                "SIMPAN SIGNAL"
+              )}
             </button>
           </div>
         )}
@@ -4252,20 +4705,20 @@ font-bold
                       {item.event_type === "SIGNAL_CREATED"
                         ? "ENTRY 1"
                         : item.event_type === "ENTRY_2_ADDED"
-                          ? "➕ Entry 2 Ditambahkan"
+                          ? " Entry 2 Ditambahkan"
                           : item.event_type === "ENTRY_3_ADDED"
-                            ? "➕ Entry 3 Ditambahkan"
+                            ? " Entry 3 Ditambahkan"
                             : item.event_type === "TP_REVISED"
-                              ? "🎯 Target Direvisi"
+                              ? " Target Direvisi"
                               : item.event_type === "TARGET_ACHIEVED"
-                                ? "✅ Target Achieved"
+                                ? " Target Achieved"
                                 : item.event_type}
                     </h3>
 
                     <p className="text-zinc-300">
                       {item.event_type === "SIGNAL_CREATED"
                         ? item.new_value
-                        : `${item.old_value} ➜ ${item.new_value}`}
+                        : `${item.old_value} → ${item.new_value}`}
                     </p>
                   </div>
                 ))}
